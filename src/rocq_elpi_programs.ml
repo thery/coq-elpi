@@ -837,20 +837,27 @@ let unit_signature_from_ast ~elpi ~base ~loc ast =
 let unit_from_plugin ?error_header ~elpi ~base ~loc builtins =
   unit_from_plugin ?error_header ~elpi ~base ~loc builtins ~flags:(cc_flags ())
 
-(* Units are marshalable, but programs are not *)
+(* Units are marshalable, but programs are not, so the compiled programs
+   are kept in plain references, outside the summary.  A summary, even a
+   local one, is restored when a proof ends (Qed, Abort, ...): a program
+   compiled by a tactic, inside a proof, was dropped there, and every proof
+   that called the tactic compiled the program again (about 20 ms for a
+   small tactic).  The entries are keyed by the hash of the source and of
+   the compiler flags and checked against the source, so an entry left by
+   a state that was undone is never wrong, at worst unused. *)
 
-let compiler_cache_code = Summary.local_ref
-  ~name:("elpi-compiler-cache-code")
-  Int.Map.empty
-let compiler_cache_chunk = Summary.local_ref
-  ~name:("elpi-compiler-cache-chunk")
-  Int.Map.empty
+let compiler_cache_code = Stdlib.ref Int.Map.empty
+let compiler_cache_chunk = Stdlib.ref Int.Map.empty
 
-let programs_tip = Summary.local_ref
-  ~name:("elpi-compiler-cache-gc")
-  SLMap.empty
+let programs_tip = Stdlib.ref SLMap.empty
 
-(* lookup/cache for hash h shifted over base b *)
+(* The compiler flags that change a compiled program: the variables of
+   [Elpi Debug] (see [cc_flags]). *)
+let flags_hash () =
+  Hashtbl.hash (EC.StrSet.elements Summary.(!debug_vars))
+
+(* lookup/cache for hash h shifted over base b, under the current flags *)
+let key b h = combine_hash (combine_hash (flags_hash ()) b) h
 
 type cache_stats = { lookups : int; hits : int }
 let cache_stats = ref { lookups = 0; hits = 0 }
@@ -872,7 +879,7 @@ let () = at_exit (fun () ->
 )
 
 let lookup b h src r cmp pp =
-  let h = combine_hash b h in
+  let h = key b h in
   let p, src' = find_with_stats h !r in
   if cmp src src' then p else
     let () = Format.eprintf "@[%a@]%!" pp src in
@@ -880,12 +887,12 @@ let lookup b h src r cmp pp =
     assert false
 
 let cache b h prog src r =
-  let h = combine_hash b h in
+  let h = key b h in
   r := Int.Map.add h (prog,src) !r;
   prog
 
 let uncache b h r =
-  let h = combine_hash b h in
+  let h = key b h in
   r := Int.Map.remove h !r
     
 let lookup_code b h src = lookup b h src compiler_cache_code (Code.eq Chunk.eq) (Code.pp Chunk.pp)
