@@ -1214,6 +1214,27 @@ let fresh_relevance_variable state =
     let rv = EConstr.ERelevance.make rv in
     { e with sigma }, rv)
 
+(* The relevance of a [match] whose return clause is [rt] (a function of the
+   indices and of the matched term): the relevance of the sort of its body,
+   when the type of that body is known to be a sort; a fresh relevance
+   variable otherwise (each fresh variable is a pending sort variable of the
+   proof, collapsed when the proof is defined). *)
+let match_relevance env state rt =
+  let sigma = (S.get engine state).sigma in
+  let rec body env t = match EConstr.kind sigma t with
+    | Constr.Lambda (n, s, b) ->
+        body (EConstr.push_rel (Context.Rel.Declaration.LocalAssum (n, s)) env) b
+    | _ -> env, t in
+  let env, ty = body env rt in
+  let sort =
+    try match EConstr.kind sigma (Reductionops.whd_all env sigma (Retyping.get_type_of ~lax:true env sigma ty)) with
+      | Constr.Sort s -> Some s
+      | _ -> None
+    with e when CErrors.noncritical e -> None in
+  match sort with
+  | Some s -> state, EConstr.ESorts.relevance_of_sort s
+  | None -> fresh_relevance_variable state
+
 let mk_coq_name state id =
   let state, rv = fresh_relevance_variable state in
   state, Context.make_annot (Name.Name id) rv
@@ -2550,7 +2571,7 @@ and lp2constr ~calldepth syntactic_constraints coq_ctx ~depth state ?(on_ty=fals
       begin match ind with
       | `SomeInd ind ->
           let ci = Inductiveops.make_case_info (get_global_env state) ind C.MatchStyle in
-          let state, rv = fresh_relevance_variable state in
+          let state, rv = match_relevance coq_ctx.env state rt in
           state, EC.mkCase (EConstr.contract_case (get_global_env state) sigma (ci,(rt,rv),C.NoInvert,t,Array.of_list bt)), gl1 @ gl2 @ gl3
       | `None -> CErrors.anomaly Pp.(str "non dependent match on unknown, non singleton, inductive")
       | `SomeTerm (n,rt) ->
